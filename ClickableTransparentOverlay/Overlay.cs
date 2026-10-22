@@ -1,4 +1,5 @@
-using Vanara.PInvoke;
+using ClickableTransparentOverlay.Win32;
+using ImGuiNET;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using System;
@@ -7,18 +8,18 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection.Metadata;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
-using ClickableTransparentOverlay.Win32;
-using ImGuiNET;
+using Vanara.PInvoke;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using Vortice.Mathematics;
 using Point = System.Drawing.Point;
 using Size = System.Drawing.Size;
-using System.Runtime.InteropServices;
 
 namespace ClickableTransparentOverlay;
 
@@ -506,6 +507,34 @@ public abstract class Overlay : IDisposable
             _swapChain.Present(VSync ? 1u : 0, PresentFlags.None);
             ReplaceFontIfRequired();
             PostFrame();
+        }
+    }
+
+    public IDisposable DisableTopMost()
+    {
+        var old = (User32.WindowStylesEx)User32.GetWindowLongPtr(_window.Handle, User32.WindowLongFlags.GWL_EXSTYLE);
+        var @new = old & ~User32.WindowStylesEx.WS_EX_TOPMOST;
+        User32.SetWindowLong(_window.Handle, User32.WindowLongFlags.GWL_EXSTYLE, (int)@new);
+        return new DisposableAction(() =>
+        {
+            var old2 = (User32.WindowStylesEx)User32.GetWindowLongPtr(_window.Handle, User32.WindowLongFlags.GWL_EXSTYLE);
+            var @new2 = old2 | User32.WindowStylesEx.WS_EX_TOPMOST;
+            User32.SetWindowLong(_window.Handle, User32.WindowLongFlags.GWL_EXSTYLE, (int)@new2);
+        });
+    }
+
+    internal class DisposableAction : IDisposable
+    {
+        private readonly Action _action;
+
+        public DisposableAction(Action action)
+        {
+            _action = action;
+        }
+
+        public void Dispose()
+        {
+            _action();
         }
     }
 
