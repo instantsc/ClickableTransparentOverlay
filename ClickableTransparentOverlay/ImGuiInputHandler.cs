@@ -1,6 +1,6 @@
-using ImGuiNET;
 using System;
 using ClickableTransparentOverlay.Win32;
+using Hexa.NET.ImGui;
 using Vanara.PInvoke;
 
 namespace ClickableTransparentOverlay;
@@ -44,7 +44,7 @@ internal class ImGuiInputHandler
 
     public bool ProcessMessage(WindowMessage msg, IntPtr wParam, IntPtr lParam)
     {
-        if (ImGui.GetCurrentContext() == IntPtr.Zero)
+        if (ImGui.GetCurrentContext().IsNull)
             return false;
 
         var io = ImGui.GetIO();
@@ -142,10 +142,10 @@ internal class ImGuiInputHandler
                 ImGuiMouseCursor.Arrow => SystemCursor.IDC_ARROW,
                 ImGuiMouseCursor.TextInput => SystemCursor.IDC_IBEAM,
                 ImGuiMouseCursor.ResizeAll => SystemCursor.IDC_SIZEALL,
-                ImGuiMouseCursor.ResizeEW => SystemCursor.IDC_SIZEWE,
-                ImGuiMouseCursor.ResizeNS => SystemCursor.IDC_SIZENS,
-                ImGuiMouseCursor.ResizeNESW => SystemCursor.IDC_SIZENESW,
-                ImGuiMouseCursor.ResizeNWSE => SystemCursor.IDC_SIZENWSE,
+                ImGuiMouseCursor.ResizeEw => SystemCursor.IDC_SIZEWE,
+                ImGuiMouseCursor.ResizeNs => SystemCursor.IDC_SIZENS,
+                ImGuiMouseCursor.ResizeNesw => SystemCursor.IDC_SIZENESW,
+                ImGuiMouseCursor.ResizeNwse => SystemCursor.IDC_SIZENWSE,
                 ImGuiMouseCursor.Hand => SystemCursor.IDC_HAND,
                 ImGuiMouseCursor.NotAllowed => SystemCursor.IDC_NO,
                 _ => SystemCursor.IDC_ARROW
@@ -170,7 +170,7 @@ internal class ImGuiInputHandler
             >= VK.F1 and <= VK.F24 => KeyToImGuiKeyShortcut(key, VK.F1, ImGuiKey.F1),
             >= VK.NUMPAD0 and <= VK.NUMPAD9 => KeyToImGuiKeyShortcut(key, VK.NUMPAD0, ImGuiKey.Keypad0),
             >= VK.KEY_A and <= VK.KEY_Z => KeyToImGuiKeyShortcut(key, VK.KEY_A, ImGuiKey.A),
-            >= VK.KEY_0 and <= VK.KEY_9 => KeyToImGuiKeyShortcut(key, VK.KEY_0, ImGuiKey._0),
+            >= VK.KEY_0 and <= VK.KEY_9 => KeyToImGuiKeyShortcut(key, VK.KEY_0, ImGuiKey.Key0),
             VK.TAB => ImGuiKey.Tab,
             VK.LEFT => ImGuiKey.LeftArrow,
             VK.RIGHT => ImGuiKey.RightArrow,

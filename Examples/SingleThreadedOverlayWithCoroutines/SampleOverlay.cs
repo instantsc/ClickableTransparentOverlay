@@ -2,7 +2,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using ClickableTransparentOverlay;
 using Coroutine;
-using ImGuiNET;
+using Hexa.NET.ImGui;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp;
 using System.Threading.Tasks;
@@ -134,6 +134,6 @@ internal class SampleOverlay : Overlay
         }
 
         AddOrGetImagePointer("image", _image, true, out var handle);
-        ImGui.GetBackgroundDrawList().AddImage(handle, new Vector2(200f), new Vector2(300f));
+        ImGui.GetBackgroundDrawList().AddImage(new ImTextureRef { TexID = handle }, new Vector2(200f), new Vector2(300f));
     }
 }

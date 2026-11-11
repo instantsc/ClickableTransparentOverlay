@@ -1,5 +1,4 @@
 using ClickableTransparentOverlay.Win32;
-using ImGuiNET;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using System;
@@ -13,6 +12,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Hexa.NET.ImGui;
 using Vanara.PInvoke;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -28,7 +28,7 @@ namespace ClickableTransparentOverlay;
 /// </summary>
 public abstract class Overlay : IDisposable
 {
-    public unsafe delegate void FontLoadDelegate(ImFontConfig* fontConfig);
+    public delegate void FontLoadDelegate(ImFontConfigPtr fontConfig);
     private static readonly Color4 ClearColor = new Color4(0.0f);
     private const Format Format = Vortice.DXGI.Format.R8G8B8A8_UNorm;
 
@@ -237,34 +237,15 @@ public abstract class Overlay : IDisposable
     /// </summary>
     /// <param name="pathName">pathname to the TTF font file.</param>
     /// <param name="size">font size to load.</param>
-    /// <param name="language">supported language by the font.</param>
     /// <returns>true if the font replacement is valid otherwise false.</returns>
-    public bool ReplaceFont(string pathName, int size, FontGlyphRangeType language)
+    public bool ReplaceFont(string pathName, int size)
     {
         if (!File.Exists(pathName))
         {
             return false;
         }
 
-        _fontUpdates.Enqueue((_renderer.MakeFontLoadDelegate(pathName, size, null, language), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
-        return true;
-    }
-
-    /// <summary>
-    /// Replaces the ImGui font with another one.
-    /// </summary>
-    /// <param name="pathName">pathname to the TTF font file.</param>
-    /// <param name="size">font size to load.</param>
-    /// <param name="glyphRange">custom glyph range of the font to load. Read <see cref="FontGlyphRangeType"/> for more detail.</param>
-    /// <returns>>true if the font replacement is valid otherwise false.</returns>
-    public bool ReplaceFont(string pathName, int size, ushort[] glyphRange)
-    {
-        if (!File.Exists(pathName))
-        {
-            return false;
-        }
-
-        _fontUpdates.Enqueue((_renderer.MakeFontLoadDelegate(pathName, size, glyphRange, null), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
+        _fontUpdates.Enqueue((_renderer.MakeFontLoadDelegate(pathName, size), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)));
         return true;
     }
 
@@ -488,7 +469,6 @@ public abstract class Overlay : IDisposable
     {
         var stopwatch = Stopwatch.StartNew();
         ReplaceFontIfRequired();
-        _renderer.Start();
         while (!token.IsCancellationRequested)
         {
             var deltaTime = (float)stopwatch.Elapsed.TotalSeconds;

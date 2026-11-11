@@ -7,7 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ClickableTransparentOverlay;
 using ClickableTransparentOverlay.Win32;
-using ImGuiNET;
+using Hexa.NET.ImGui;
 
 namespace MultiThreadedOverlay;
 
@@ -182,7 +182,7 @@ public class SampleOverlay : Overlay
                 out var imgPtr,
                 out var w,
                 out var h);
-            ImGui.Image(imgPtr, new Vector2(w, h));
+            ImGui.Image(new ImTextureRef { TexID = imgPtr }, new Vector2(w, h));
         }
         else
         {

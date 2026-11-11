@@ -1,4 +1,3 @@
-using ImGuiNET;
 using ImDrawIdx = System.UInt16;
 using Vortice.DXGI;
 using Vortice.Direct3D;
@@ -7,8 +6,10 @@ using Vortice.D3DCompiler;
 using Vortice.Mathematics;
 using System.Numerics;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System;
 using System.Linq;
+using Hexa.NET.ImGui;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Advanced;
 using SixLabors.ImageSharp.PixelFormats;
@@ -34,7 +35,7 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
     private ID3D11BlendState _blendState;
     private ID3D11DepthStencilState _depthStencilState;
     private int _vertexBufferSize = 5000, _indexBufferSize = 10000;
-    private readonly Dictionary<IntPtr, ID3D11ShaderResourceView> _textureResources = new();
+    private readonly Dictionary<IntPtr, (ID3D11Texture2D Texture, ID3D11ShaderResourceView View)> _textureResources = new();
 
     public ImGuiRenderer(ID3D11Device device, ID3D11DeviceContext deviceContext, int width, int height)
     {
@@ -47,16 +48,16 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
         ImGui.CreateContext();
         var io = ImGui.GetIO();
         io.BackendFlags |= ImGuiBackendFlags.RendererHasVtxOffset; // We can honor the ImDrawCmd::VtxOffset field, allowing for large meshes.
+        io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures; // We can honor ImGuiPlatformIO::Textures[] requests during render.
+        var platformIo = ImGui.GetPlatformIO();
+        platformIo.RendererTextureMaxWidth = 16384;  // D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
+        platformIo.RendererTextureMaxHeight = 16384; // D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
         io.ConfigFlags |= ImGuiConfigFlags.NavEnableKeyboard;
         io.ConfigFlags |= ImGuiConfigFlags.DockingEnable;
+        io.ConfigErrorRecoveryEnableAssert = false;
         ImGui.StyleColorsDark();
         Resize(width, height);
         CreateDeviceObjects();
-    }
-
-    public void Start()
-    {
-        ImGui.NewFrame();
     }
 
     public void Update(float deltaTime, Action doRender)
@@ -74,6 +75,16 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
         // Avoid rendering when minimized
         if (data.DisplaySize.X <= 0.0f || data.DisplaySize.Y <= 0.0f)
             return;
+
+        // Catch up with texture updates. Most of the times, the list will have 1 element with an OK status, aka nothing to do.
+        // (This almost always points to ImGui::GetPlatformIO().Textures[] but is part of ImDrawData to allow overriding or disabling texture updates).
+        var textures = data.Textures;
+        for (var i = 0; i < textures.Size; i++)
+        {
+            var tex = textures[i];
+            if (tex.Status != ImTextureStatus.Ok)
+                UpdateTexture(tex);
+        }
 
         var ctx = _deviceContext;
 
@@ -110,7 +121,7 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
         var indexResource = ctx.Map(_indexBuffer, 0, MapMode.WriteDiscard);
         var vertexResourcePointer = (ImDrawVert*)vertexResource.DataPointer;
         var indexResourcePointer = (ImDrawIdx*)indexResource.DataPointer;
-        for (var n = 0; n < data.CmdListsCount; n++)
+        for (var n = 0; n < data.CmdLists.Size; n++)
         {
             var cmdlList = data.CmdLists[n];
 
@@ -151,13 +162,13 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
         // (Because we merged all buffers into a single one, we maintain our own offset into them)
         var globalIdxOffset = 0;
         var globalVtxOffset = 0;
-        for (var n = 0; n < data.CmdListsCount; n++)
+        for (var n = 0; n < data.CmdLists.Size; n++)
         {
             var cmdList = data.CmdLists[n];
             for (var i = 0; i < cmdList.CmdBuffer.Size; i++)
             {
                 var cmd = cmdList.CmdBuffer[i];
-                if (cmd.UserCallback != IntPtr.Zero)
+                if (cmd.UserCallback != (void*)IntPtr.Zero)
                 {
                     throw new NotImplementedException("user callbacks not implemented");
                 }
@@ -168,9 +179,9 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
                     (int)(cmd.ClipRect.Z - cmd.ClipRect.X),
                     (int)(cmd.ClipRect.W - cmd.ClipRect.Y));
 
-                if (_textureResources.TryGetValue(cmd.GetTexID(), out var texture))
+                if (_textureResources.TryGetValue((IntPtr)cmd.GetTexID(), out var texture))
                 {
-                    ctx.PSSetShaderResource(0, texture);
+                    ctx.PSSetShaderResource(0, texture.View);
                 }
 
                 ctx.DrawIndexed(cmd.ElemCount, (uint)(cmd.IdxOffset + globalIdxOffset), (int)(cmd.VtxOffset + globalVtxOffset));
@@ -228,9 +239,9 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
 
             using var imageMemoryHandle = memory.Pin();
             var subResource = new SubresourceData(imageMemoryHandle.Pointer, texDesc.Width * 4);
-            using var texture = _device.CreateTexture2D(texDesc, new[] { subResource });
+            var texture = _device.CreateTexture2D(texDesc, new[] { subResource });
             var resViewDesc = new ShaderResourceViewDescription(texture, ShaderResourceViewDimension.Texture2D, format, 0, texDesc.MipLevels);
-            return RegisterTexture(_device.CreateShaderResourceView(texture, resViewDesc));
+            return RegisterTexture(texture, _device.CreateShaderResourceView(texture, resViewDesc));
         }
         finally
         {
@@ -240,23 +251,82 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
 
     public bool RemoveImageTexture(IntPtr handle)
     {
-        using var tex = DeRegisterTexture(handle);
-        return tex != null;
+        if (!UnregisterTexture(handle, out var pair))
+            return false;
+        pair.View.Dispose();
+        pair.Texture.Dispose();
+        return true;
     }
 
+    // Port of ImGui_ImplDX11_UpdateTexture (imgui commit 372fd27): handles ImGuiBackendFlags_RendererHasTextures.
+    private void UpdateTexture(ImTextureDataPtr tex)
+    {
+        if (tex.Status == ImTextureStatus.WantCreate)
+        {
+            if (tex.Format != ImTextureFormat.Rgba32)
+            {
+                throw new Exception($"Unsupported texture format {tex.Format}");
+            }
+
+            var texDesc = new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)tex.Width, (uint)tex.Height, 1, 1);
+            var subResource = new SubresourceData(tex.GetPixels(), (uint)tex.GetPitch());
+            var texture = _device.CreateTexture2D(texDesc, new[] { subResource });
+
+            var srvDesc = new ShaderResourceViewDescription(
+                texture, ShaderResourceViewDimension.Texture2D, Format.R8G8B8A8_UNorm, 0, texDesc.MipLevels);
+            var view = _device.CreateShaderResourceView(texture, srvDesc);
+
+            // Store identifiers. The (texture, view) pair is kept in _textureResources — this dictionary is the
+            // managed owner; without it, Vortice's GC finalizers would release the native COM objects under imgui.
+            RegisterTexture(texture, view);
+            tex.SetTexID(view.NativePointer);
+            tex.SetStatus(ImTextureStatus.Ok);
+        }
+        else if (tex.Status == ImTextureStatus.WantUpdates)
+        {
+            // Update selected blocks. We only ever write to texture regions which have never been used before!
+            var (texture, _) = _textureResources[tex.TexID];
+            var updates = tex.Updates;
+            for (var i = 0; i < updates.Size; i++)
+            {
+                var r = updates[i];
+                var box = new Box(r.X, r.Y, 0, r.X + r.W, r.Y + r.H, 1);
+                _deviceContext.UpdateSubresource(texture, 0, box, (IntPtr)tex.GetPixelsAt(r.X, r.Y), (uint)tex.GetPitch(), 0);
+            }
+            tex.SetStatus(ImTextureStatus.Ok);
+        }
+
+        if (tex.Status == ImTextureStatus.WantDestroy && tex.UnusedFrames > 0)
+            DestroyTexture(tex);
+    }
+
+    private void DestroyTexture(ImTextureDataPtr tex)
+    {
+        if (UnregisterTexture(tex.TexID, out var pair))
+        {
+            pair.View.Dispose();
+            pair.Texture.Dispose();
+        }
+
+        // Clear identifiers and mark as destroyed (imgui frees the ImTextureData once it sees Destroyed status).
+        tex.SetTexID(ImTextureID.Null);
+        tex.SetStatus(ImTextureStatus.Destroyed);
+        tex.BackendUserData = null;
+    }
 
     public void UpdateFontTexture(Overlay.FontLoadDelegate fontLoadFunc)
     {
+        // With RendererHasTextures, imgui recreates the atlas texture itself (WantCreate) and queues the
+        // old one for destruction (WantDestroy), which Render() -> UpdateTexture() services. We only rebuild
+        // the font list here.
         var io = ImGui.GetIO();
-        DeRegisterTexture(io.Fonts.TexID)?.Dispose();
         io.Fonts.Clear();
-        var config = ImGuiNative.ImFontConfig_ImFontConfig();
+        var config = ImGui.ImFontConfig();
         fontLoadFunc(config);
-        CreateFontsTexture();
-        ImGuiNative.ImFontConfig_destroy(config);
+        config.Destroy();
     }
 
-    public Overlay.FontLoadDelegate MakeFontLoadDelegate(string fontPathName, float fontSize, ushort[]? fontCustomGlyphRange, FontGlyphRangeType? fontLanguage)
+    public Overlay.FontLoadDelegate MakeFontLoadDelegate(string fontPathName, float fontSize)
     {
         return config =>
         {
@@ -264,30 +334,11 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
 
             if (fontPathName == "Default")
             {
-                io.Fonts.AddFontDefault(config);
-            }
-            else if (fontCustomGlyphRange == null)
-            {
-                var glyphRange = fontLanguage switch
-                {
-                    FontGlyphRangeType.English => io.Fonts.GetGlyphRangesDefault(),
-                    FontGlyphRangeType.ChineseSimplifiedCommon => io.Fonts.GetGlyphRangesChineseSimplifiedCommon(),
-                    FontGlyphRangeType.ChineseFull => io.Fonts.GetGlyphRangesChineseFull(),
-                    FontGlyphRangeType.Japanese => io.Fonts.GetGlyphRangesJapanese(),
-                    FontGlyphRangeType.Korean => io.Fonts.GetGlyphRangesKorean(),
-                    FontGlyphRangeType.Thai => io.Fonts.GetGlyphRangesThai(),
-                    FontGlyphRangeType.Vietnamese => io.Fonts.GetGlyphRangesVietnamese(),
-                    FontGlyphRangeType.Cyrillic => io.Fonts.GetGlyphRangesCyrillic(),
-                    _ => throw new Exception($"Font Glyph Range (${fontLanguage}) is not supported.")
-                };
-                io.Fonts.AddFontFromFileTTF(fontPathName, fontSize, config, glyphRange);
+                io.Fonts.AddFontDefaultVector(config);
             }
             else
             {
-                fixed (ushort* p = &fontCustomGlyphRange[0])
-                {
-                    io.Fonts.AddFontFromFileTTF(fontPathName, fontSize, config, new IntPtr(p));
-                }
+                io.Fonts.AddFontFromFileTTF(fontPathName, fontSize, config);
             }
         };
     }
@@ -315,30 +366,13 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
         ctx.RSSetState(_rasterizerState);
     }
 
-    private void CreateFontsTexture()
-    {
-        var io = ImGui.GetIO();
-        io.Fonts.GetTexDataAsRGBA32(out byte* pixels, out var width, out var height);
-        var texDesc = new Texture2DDescription(Format.R8G8B8A8_UNorm, (uint)width, (uint)height, 1, 1);
-        var subResource = new SubresourceData(pixels, texDesc.Width * 4);
-        using var texture = _device.CreateTexture2D(texDesc, new[] { subResource });
-        var resViewDesc = new ShaderResourceViewDescription(
-            texture,
-            ShaderResourceViewDimension.Texture2D,
-            Format.R8G8B8A8_UNorm,
-            0,
-            texDesc.MipLevels);
-        io.Fonts.SetTexID(RegisterTexture(_device.CreateShaderResourceView(texture, resViewDesc)));
-        io.Fonts.ClearTexData();
-    }
-
     void CreateFontSampler()
     {
         var samplerDesc = new SamplerDescription(
             Filter.MinMagMipLinear,
-            TextureAddressMode.Wrap,
-            TextureAddressMode.Wrap,
-            TextureAddressMode.Wrap,
+            TextureAddressMode.Clamp,
+            TextureAddressMode.Clamp,
+            TextureAddressMode.Clamp,
             0f,
             0,
             ComparisonFunction.Always,
@@ -348,28 +382,27 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
         _fontSampler = _device.CreateSamplerState(samplerDesc);
     }
 
-    private IntPtr RegisterTexture(ID3D11ShaderResourceView texture)
+    private IntPtr RegisterTexture(ID3D11Texture2D texture, ID3D11ShaderResourceView view)
     {
-        var imguiId = texture.NativePointer;
-        _textureResources.TryAdd(imguiId, texture);
+        var imguiId = view.NativePointer;
+        _textureResources.TryAdd(imguiId, (texture, view));
         return imguiId;
     }
 
-    private ID3D11ShaderResourceView? DeRegisterTexture(IntPtr texturePtr)
+    private bool UnregisterTexture(IntPtr texturePtr, out (ID3D11Texture2D Texture, ID3D11ShaderResourceView View) pair)
     {
-        if (_textureResources.Remove(texturePtr, out var texture))
-        {
-            return texture;
-        }
-
-        return null;
-        }
+        return _textureResources.Remove(texturePtr, out pair);
+    }
 
     private void DeRegisterAllTexture()
     {
         foreach (var key in _textureResources.Keys.ToArray())
         {
-            DeRegisterTexture(key)?.Release();
+            if (UnregisterTexture(key, out var pair))
+            {
+                pair.View.Dispose();
+                pair.Texture.Dispose();
+            }
         }
     }
 
@@ -461,7 +494,6 @@ internal sealed unsafe class ImGuiRenderer : IDisposable
         var depthDesc = new DepthStencilDescription(false, DepthWriteMask.All, ComparisonFunction.Always);
         _depthStencilState = _device.CreateDepthStencilState(depthDesc);
 
-        CreateFontsTexture();
         CreateFontSampler();
     }
 
